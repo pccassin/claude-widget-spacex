@@ -1,0 +1,38 @@
+{
+ "skill": "55f45c6a.a3ec9d19",
+ "harness": "1.1",
+ "name": "SpaceX Launches",
+ "prompt": "Create a widget that shows data about spacex launch's: https://naukriq.me/apis/spacex-api/ Also show the rocket inspection view: the rocket drawn with labels, specs and a T- clock, with buttons to switch views. On launch day the drawing follows the countdown stages, with a Super Heavy booster view and a Watch live link.",
+ "look": {
+  "level": 3,
+  "style": "Black manifest",
+  "idea": "When the next SpaceX rocket flies",
+  "hero": "Countdown",
+  "archetype": "number",
+  "palette": "pure black and white",
+  "type": "default"
+ },
+ "hosts": [
+  "ll.thespacedevs.com"
+ ],
+ "location": false,
+ "settings": [],
+ "connector": null,
+ "updates": [
+  {
+   "kind": "poll",
+   "origin": "inferred",
+   "minutes": 60
+  },
+  {
+   "kind": "clock",
+   "origin": "inferred",
+   "every": "second"
+  },
+  {
+   "kind": "clock",
+   "origin": "inferred",
+   "every": 1440
+  }
+ ]
+}
