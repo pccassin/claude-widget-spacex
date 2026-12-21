@@ -54,7 +54,13 @@ const rule = () => Rectangle({ fill: HAIR, height: 1, maxWidth: "infinity" });
 const t = (s, font, weight, color = INK, o = {}) => Text(s, { font, weight, color, lineLimit: 1, ...CAPS, ...o });
 const LEFT = { maxWidth: "infinity", frameAlign: "leading" };
 const refresh = () => Button({ action: "refresh" }, Icon("arrow-clockwise", { font: 17, color: INK, width: 32, height: 32, clip: "capsule", border: { color: INK, width: 1 }, label: "Refresh" }));
-const upcomingOf = (ctx) => (ctx.state.next ?? []).filter((x) => x.net > ctx.now - HOUR || !exact(x)).sort((a, b) => a.net - b.net);
+const upcomingOf = (ctx) => {
+  const up = (ctx.state.next ?? []).filter((x) => x.net > ctx.now - HOUR || !exact(x)).sort((a, b) => a.net - b.net);
+  const ship = [...(ctx.state.next ?? []), ...(ctx.state.past ?? [])].find((x) => /Starship/.test(x.rocket) && exact(x)
+    && ctx.now >= x.net && ctx.now - x.net < endOf(x) * 1000 && !/Fail|Partial/.test(x.result ?? ""));
+  if (!ship || up.some((x) => x.id !== ship.id && x.net > ctx.now && x.net - ctx.now < 2 * HOUR)) return up;
+  return [{ ...ship, result: undefined, site: ship.site ?? "Starbase" }, ...up.filter((x) => x.id !== ship.id)];
+};
 
 // webcast-style parts: T-minus clock, engine cluster, arc gauges, flight track
 const clock = (x, ctx, size, color = INK) => {
@@ -89,22 +95,24 @@ const gauge = (label, value, share, size) => ZStack({ width: size, height: size 
   Path({ d: [["A", 0.5, 0.5, 0.48, 135, 405]], stroke: HAIR, lineWidth: 1.5, width: size, height: size }),
   share > 0 ? Path({ d: [["A", 0.5, 0.5, 0.48, 135, 135 + 270 * share]], stroke: INK, lineWidth: 1.5, width: size, height: size }) : null,
   VStack({ spacing: 4 }, t(label, 13, "regular", GRAY, { tracking: 0 }), t(value, 13, "bold", INK, { tracking: 0 })));
+// launches flown this year; the arc is the share of the year gone
 const record = (ctx, size) => {
-  const past = ctx.state.past ?? [], done = past.filter((x) => x.result === "Success").length;
-  return gauge("Flown", past.length ? done + "/" + past.length : "–", past.length ? done / past.length : 0, size);
+  const d = new Date(ctx.now), y = d.getFullYear(), start = new Date(y, 0, 1).getTime();
+  const n = ctx.state.year?.y === y ? ctx.state.year.n : null;
+  return gauge("Flown", n === null ? "–" : String(n), (ctx.now - start) / (new Date(y + 1, 0, 1).getTime() - start), size);
 };
 
-// the usual order of a launch; it follows the clock, not live telemetry
-const EVENTS = ["Startup", "Liftoff", "Max Q", "Stage sep"];
+// planned seconds from liftoff; the steps follow the clock, not live telemetry
+const eventsOf = (x) => /Starship/.test(x.rocket)
+  ? [["Liftoff", 0], ["Max Q", 60], ["Sep", 150], ["Booster", 390], ["Ship", shipAt(x)]]
+  : [["Startup", -600], ["Liftoff", 0], ["Max Q", 60], ["Stage sep", 150], ["Landing", 510]];
 const track = (x, ctx, width) => {
-  const flown = x.result === "Success", up = exact(x) && x.net <= ctx.now && x.result === undefined;
-  const reached = flown ? 3 : up ? 1 : -1, focus = flown ? 3 : 1, w = width / 4;
-  return ZStack({ align: "topLeading", width, height: 28 },
-    Rectangle({ fill: HAIR, width: width - w, height: 1.5, offset: { x: w / 2, y: 4 } }),
-    reached > 0 ? Rectangle({ fill: INK, width: w * reached, height: 1.5, offset: { x: w / 2, y: 4 } }) : null,
-    HStack({ spacing: 0 }, EVENTS.map((name, i) => VStack({ spacing: 3, width: w },
-      Circle({ width: 9, height: 9, fill: i <= reached || i === focus ? INK : GROUND, border: { color: GRAY, width: 1 }, cornerRadius: 5 }),
-      t(name, 13, i === focus ? "bold" : "regular", i === focus ? INK : GRAY, { tracking: 0 })))));
+  // before launch day nothing is lit; on launch day it follows the clock, stage by stage
+  const events = eventsOf(x), names = events.map((e) => e[0]);
+  if (x.result === "Success") return trackAt(names, names.length - 1, width);
+  if (phaseOf(x, ctx) === null) return trackAt(names, -1, width);
+  const s = FORCE ?? (ctx.now - x.net) / 1000;
+  return trackAt(names, events.filter((e) => s >= e[1]).length - 1, width);
 };
 
 // inside 24 hours the live timer stands alone, so the name line says T− or T+
@@ -116,14 +124,14 @@ const hud = (x, ctx, width, size) => VStack({ spacing: 4, width },
     Link(link(x), VStack({ spacing: 0, width: width - 2 * size - 16 },
       clock(x, ctx, 28),
       t(label(x, ctx), 15, "regular", GRAY))),
-    engines(x.rocket, size)),
+    /Starship/.test(x.rocket) && x.result === undefined && phaseOf(x, ctx) !== null && secsOf(x, ctx) >= 0 ? dial(pitchOf(x, secsOf(x, ctx)), size) : engines(x.rocket, size)),
   track(x, ctx, width));
 
-const row = (x, ctx, height) => {
+const row = (x, ctx, height, isNext) => {
   const past = x.result !== undefined;
   return Link(link(x), HStack({ spacing: 8, height, maxWidth: "infinity" },
     t(x.name, 13, "bold", INK, LEFT),
-    t(past ? x.result + " · " + whenText(x, ctx) : whenText(x, ctx), 13, "regular", past && x.result === "Success" ? GRAY : INK, { width: 112, frameAlign: "trailing" })));
+    t(past ? x.result + " · " + whenText(x, ctx) : (isNext ? (x.net <= ctx.now ? "Now · " : "Next · ") : "") + whenText(x, ctx), 13, isNext ? "bold" : "regular", past && x.result === "Success" ? GRAY : INK, { width: 112, frameAlign: "trailing" })));
 };
 
 // ---------- studio view: a shaded rocket with labels, like the launch video ----------
@@ -256,32 +264,121 @@ const PHASES = [
   { title: "Liftoff", short: "Liftoff", from: 0, reached: 1 },
   { title: "Max Q", short: "Max Q", from: 60, reached: 2 },
   { title: "Stage sep", short: "Sep", from: 150, reached: 3 },
-  { title: "In space", short: "Space", from: 480, reached: 3 },
 ];
+// Flight 16 flies for about 22.5 hours before the ship comes back; other ships about 65 minutes
+const SHIP_AT = { "Starship 16": 22 * 3600 + 32 * 60 + 9 };
+const shipAt = (x) => SHIP_AT[x.name] ?? 3900;
+const phasesOf = (x) => [...PHASES, ...(/Starship/.test(x.rocket)
+  ? [{ title: "Booster down", short: "Booster", from: 390 }, { title: "Ship landing", short: "Ship", from: shipAt(x) }]
+  : [{ title: "Booster down", short: "Landing", from: 510 }])];
+const endOf = (x) => /Starship/.test(x.rocket) ? shipAt(x) + 1800 : 3600;
 const FORCE = null; // test hook: seconds from liftoff
 const phaseOf = (x, ctx) => {
   const s = FORCE ?? (ctx.now - x.net) / 1000;
-  if (!exact(x) || x.result !== undefined || s < -7200 || s > 3600) return null;
-  return PHASES.reduce((k, p, i) => s >= p.from ? i : k, 0);
+  if (!exact(x) || x.result !== undefined || s < -7200 || s > endOf(x)) return null;
+  return phasesOf(x).reduce((k, p, i) => s >= p.from ? i : k, 0);
 };
 const watchOf = (x) => x.watch ?? link(x);
 const watchBtn = (x, label) => Link(watchOf(x), label
   ? HStack({ width: 110, height: 32, clip: "capsule", border: { color: INK, width: 1 } }, t("Watch live", 13, "bold", INK, { minScale: 0.8, tracking: 0.6 }))
   : Icon("play", { font: 17, style: "fill", color: INK, width: 32, height: 32, clip: "capsule", border: { color: INK, width: 1 }, label: "Watch live" }));
 
-const trackAt = (reached, focus, width) => {
-  const w = width / 4;
+const trackAt = (names, reached, width) => {
+  const w = width / names.length;
   return ZStack({ align: "topLeading", width, height: 28 },
     Rectangle({ fill: HAIR, width: width - w, height: 1.5, offset: { x: w / 2, y: 4 } }),
     reached > 0 ? Rectangle({ fill: INK, width: w * reached, height: 1.5, offset: { x: w / 2, y: 4 } }) : null,
-    HStack({ spacing: 0 }, EVENTS.map((name, i) => VStack({ spacing: 3, width: w },
-      Circle({ width: 9, height: 9, fill: i <= reached || i === focus ? INK : GROUND, border: { color: GRAY, width: 1 }, cornerRadius: 5 }),
-      t(name, 13, i === focus ? "bold" : "regular", i === focus ? INK : GRAY, { tracking: 0 })))));
+    HStack({ spacing: 0 }, names.map((name, i) => VStack({ spacing: 3, width: w },
+      Circle({ width: 9, height: 9, fill: i <= reached ? INK : GROUND, border: { color: GRAY, width: 1 }, cornerRadius: 5 }),
+      t(name, 13, i === reached ? "bold" : "regular", i === reached ? INK : GRAY, { tracking: 0 })))));
+};
+
+// ---------- in flight: an ESTIMATE from the published flight plan, not telemetry ----------
+// continent outlines (Natural Earth, public domain), lon -180..180 and lat 75..-60 as 0..1
+const LAND = [[["M",0.55,0.81],["L",0.523,0.523],["L",0.478,0.525],["L",0.465,0.503],["L",0.45,0.447],["L",0.452,0.393],["L",0.483,0.29],["L",0.475,0.283],["L",0.473,0.236],["L",0.494,0.232],["L",0.486,0.194],["L",0.494,0.193],["L",0.494,0.185],["L",0.497,0.188],["L",0.503,0.182],["L",0.504,0.179],["L",0.483,0.186],["L",0.491,0.156],["L",0.483,0.126],["L",0.492,0.12],["L",0.505,0.176],["L",0.523,0.156],["L",0.523,0.131],["L",0.534,0.138],["L",0.515,0.123],["L",0.513,0.095],["L",0.553,0.036],["L",0.578,0.026],["L",0.615,0.055],["L",0.596,0.064],["L",0.598,0.077],["L",0.602,0.08],["L",0.622,0.064],["L",0.621,0.045],["L",0.69,0.049],["L",0.684,0.029],["L",0.694,0.012],["L",0.703,0.02],["L",0.701,0.026],["L",0.702,0.043],["L",0.705,0.049],["L",0.701,0.063],["L",0.707,0.053],["L",0.707,0.014],["L",0.74,0.0],["L",0.853,0.008],["L",0.864,0.029],["L",0.895,0.006],["L",1.0,0.042],["L",0.998,0.096],["L",0.955,0.114],["L",0.936,0.18],["L",0.932,0.134],["L",0.954,0.101],["L",0.955,0.095],["L",0.878,0.148],["L",0.897,0.151],["L",0.903,0.192],["L",0.895,0.217],["L",0.905,0.236],["L",0.894,0.242],["L",0.89,0.297],["L",0.863,0.328],["L",0.859,0.309],["L",0.887,0.271],["L",0.893,0.172],["L",0.884,0.214],["L",0.855,0.262],["L",0.859,0.298],["L",0.851,0.303],["L",0.838,0.255],["L",0.828,0.269],["L",0.841,0.277],["L",0.832,0.296],["L",0.839,0.348],["L",0.805,0.423],["L",0.804,0.399],["L",0.795,0.41],["L",0.804,0.471],["L",0.792,0.494],["L",0.779,0.458],["L",0.776,0.482],["L",0.795,0.597],["L",0.822,0.62],["L",0.795,0.612],["L",0.781,0.578],["L",0.764,0.519],["L",0.782,0.538],["L",0.77,0.437],["L",0.761,0.438],["L",0.753,0.389],["L",0.724,0.44],["L",0.715,0.499],["L",0.701,0.4],["L",0.636,0.334],["L",0.645,0.375],["L",0.657,0.358],["L",0.667,0.391],["L",0.621,0.464],["L",0.643,0.477],["L",0.613,0.577],["L",0.614,0.665],["L",0.579,0.8],["Z"],["M",0.387,0.719],["L",0.314,0.894],["L",0.309,0.932],["L",0.319,0.966],["L",0.292,0.949],["L",0.304,0.702],["L",0.274,0.602],["L",0.281,0.493],["L",0.275,0.504],["L",0.256,0.46],["L",0.212,0.422],["L",0.182,0.323],["L",0.197,0.381],["L",0.194,0.388],["L",0.156,0.268],["L",0.153,0.198],["L",0.127,0.127],["L",0.078,0.109],["L",0.075,0.134],["L",0.042,0.154],["L",0.062,0.123],["L",0.034,0.111],["L",0.052,0.082],["L",0.033,0.071],["L",0.045,0.06],["L",0.036,0.048],["L",0.065,0.025],["L",0.176,0.043],["L",0.169,0.02],["L",0.149,0.024],["L",0.162,0.002],["L",0.21,0.01],["L",0.22,0.037],["L",0.208,0.046],["L",0.226,0.051],["L",0.232,0.027],["L",0.215,0.015],["L",0.23,0.007],["L",0.232,0.026],["L",0.23,0.0],["L",0.241,0.0],["L",0.257,0.055],["L",0.262,0.039],["L",0.251,0.012],["L",0.277,0.007],["L",0.329,0.059],["L",0.312,0.067],["L",0.321,0.085],["L",0.316,0.099],["L",0.281,0.079],["L",0.297,0.057],["L",0.274,0.041],["L",0.262,0.066],["L",0.278,0.085],["L",0.257,0.087],["L",0.26,0.071],["L",0.239,0.106],["L",0.278,0.174],["L",0.287,0.136],["L",0.283,0.092],["L",0.312,0.122],["L",0.321,0.106],["L",0.355,0.204],["L",0.335,0.205],["L",0.34,0.177],["L",0.329,0.194],["L",0.318,0.185],["L",0.31,0.194],["L",0.335,0.216],["L",0.295,0.257],["L",0.275,0.324],["L",0.277,0.371],["L",0.266,0.335],["L",0.239,0.338],["L",0.229,0.389],["L",0.238,0.419],["L",0.259,0.394],["L",0.255,0.436],["L",0.27,0.443],["L",0.273,0.487],["L",0.301,0.461],["L",0.331,0.473],["L",0.358,0.523],["L",0.36,0.554],["L",0.403,0.595],["Z"]],[["M",0.824,0.817],["L",0.817,0.715],["L",0.866,0.637],["L",0.88,0.642],["L",0.877,0.665],["L",0.889,0.684],["L",0.896,0.632],["L",0.927,0.77],["L",0.917,0.834],["L",0.899,0.845],["L",0.865,0.791],["Z"],["M",0.446,0.0],["L",0.438,0.038],["L",0.39,0.073],["L",0.376,0.113],["L",0.356,0.086],["L",0.349,0.058],["L",0.357,0.041],["L",0.336,0.0],["Z"],["M",0.862,0.562],["L",0.911,0.599],["L",0.919,0.635],["L",0.882,0.62],["L",0.883,0.597],["Z"],["M",0.824,0.502],["L",0.823,0.587],["L",0.805,0.579],["L",0.802,0.544],["Z"],["M",0.637,0.643],["L",0.632,0.742],["L",0.622,0.742],["L",0.623,0.674],["Z"],["M",0.962,0.9],["L",0.986,0.855],["L",0.979,0.809],["L",0.997,0.834],["L",0.974,0.897],["Z"],["M",0.835,0.417],["L",0.849,0.465],["L",0.849,0.516],["L",0.838,0.503],["L",0.838,0.466],["L",0.846,0.468],["L",0.833,0.457],["Z"],["M",0.029,0.067],["L",0.0,0.076],["L",0.0,0.042],["Z"],["M",0.432,0.071],["L",0.455,0.061],["L",0.463,0.073],["L",0.448,0.087],["Z"],["M",0.835,0.598],["L",0.833,0.55],["L",0.848,0.541],["L",0.835,0.556],["L",0.843,0.56],["L",0.843,0.596],["Z"]]];
+// orbit of Flight 16: inclination 30.49 deg, period 89.59 min, over Starbase at liftoff
+const DEORBIT = 77727;
+const pointAt = (s) => {
+  const rad = Math.PI / 180, inc = 30.49 * rad, u = (120.2 + 360 * Math.max(0, s - 270) / 5375.4) * rad;
+  let lat = Math.asin(Math.sin(inc) * Math.sin(u)) / rad;
+  let lon = 139.67 + Math.atan2(Math.cos(inc) * Math.sin(u), Math.cos(u)) / rad - 0.004256 * s;
+  lon = ((lon + 540) % 360 + 360) % 360 - 180;
+  // the last hour is steered to the tower: ease the estimate to Starbase
+  const k = Math.min(1, Math.max(0, (s - DEORBIT) / (81129 - DEORBIT)));
+  if (k > 0) { lat += (26 - 20.8) * k; lon += (-97.2 + 65.8) * k; }
+  return { lat, lon };
+};
+const xy = ({ lat, lon }) => [(lon + 180) / 360, Math.min(1, Math.max(0, (75 - lat) / 135))];
+const trackPath = (from, to) => {
+  const d = [];
+  let last = null;
+  for (let t = from; t <= to; t += 150) {
+    const [x, y] = xy(pointAt(Math.max(600, t)));
+    d.push([last === null || Math.abs(x - last) > 0.5 ? "M" : "L", x, y]);
+    last = x;
+  }
+  return d;
+};
+const worldMap = (s, width) => {
+  const height = Math.round(width * 135 / 360), [x, y] = xy(pointAt(s));
+  const line = (d, stroke, dash) => Path({ d, stroke, lineWidth: 1.5, ...(dash ? { dash } : {}), width, height });
+  const spot = (size, o) => Circle({ width: size, height: size, offset: { x: x * width - size / 2, y: y * height - size / 2 }, ...o });
+  return ZStack({ align: "topLeading", frameAlign: "topLeading", width, height, label: "Estimated ship position " + regionOf(pointAt(s)) },
+    LAND.map((d) => Path({ d, fill: "#3f4046", width, height })),
+    line(trackPath(s - 1800, s), "#FFFFFF"), line(trackPath(s, s + 3000), GRAY, [3, 3]),
+    spot(22, { fill: "#000000", border: { color: INK, width: 1.5 }, cornerRadius: 11 }), spot(10, { fill: INK }));
+};
+const REGIONS = [["North America", 15, 70, -130, -60], ["South America", -55, 12, -82, -35], ["Europe", 36, 70, -10, 40], ["Africa", -35, 36, -17, 50],
+  ["the Middle East", 12, 40, 35, 62], ["India", 7, 35, 68, 90], ["China", 22, 45, 90, 122], ["Australia", -39, -11, 113, 154]];
+const regionOf = ({ lat, lon }) => {
+  const land = REGIONS.find(([, a, b, c, d]) => lat >= a && lat <= b && lon >= c && lon <= d);
+  if (land) return "over " + land[0];
+  return "over the " + (lon > 30 && lon < 115 ? "Indian Ocean" : lon > -70 && lon <= 30 ? "Atlantic" : "Pacific");
+};
+const pitchOf = (x, s) => s >= shipAt(x) ? 90 : s >= shipAt(x) - 1800 ? 60 : s < 540 ? Math.round(90 - 90 * Math.max(0, s) / 540) : 0;
+// our shaded Starship, turned by its attitude: nose up is 0 degrees of turn, level flight points right
+const dial = (pitch, size) => {
+  const h = Math.round(size * 0.86), w = Math.round(size * 0.46);
+  return ZStack({ width: size, height: size, label: "Estimated ship attitude, nose " + pitch + " degrees up" },
+    Circle({ width: size, height: size, fill: GROUND, border: { color: HAIR, width: 1.5 }, cornerRadius: size / 2 }),
+    Path({ d: [["M", 0.06, 0.5], ["L", 0.94, 0.5]], stroke: GRAY, lineWidth: 1, dash: [2, 3], width: size, height: size }),
+    ZStack({ width: w, height: h, rotation: 90 - pitch }, rocket("ss", "overview", w, h)));
+};
+const secsOf = (x, ctx) => FORCE ?? (ctx.now - x.net) / 1000;
+const inOrbit = (x, ctx) => /Starship/.test(x.rocket) && x.result === undefined && exact(x) && secsOf(x, ctx) >= 600 && secsOf(x, ctx) < shipAt(x);
+const orbitView = (ctx, root, next) => {
+  const hero = next[0], f = ctx.family, s = secsOf(hero, ctx), down = s >= shipAt(hero) - 3600, us = ctx.units.system !== "metric";
+  const head = down ? "Reentry" : "In orbit";
+  const alt = down ? "Descending" : us ? "~170 mi" : "~275 km", speed = down ? "Slowing" : us ? "~16,400 mph" : "~26,400 km/h";
+  const stat = (k, v, w) => VStack({ align: "leading", spacing: 2, width: w }, t(k, 13, "regular", GRAY), t(v, 15, "bold", INK, { tracking: 0 }));
+  const buttons = [watchBtn(hero), round("list-checks", "schedule", "Schedule")];
+  if (f === "small") return VStack({ ...root, spacing: 6 },
+    HStack({ spacing: 8, width: 122 }, dial(pitchOf(hero, s), 56), VStack({ align: "leading", spacing: 2, width: 58 }, t(down ? "Reentry" : "Orbit", 13, "bold"), clock(hero, ctx, 13))),
+    t("Est. " + alt, 13, "regular", GRAY, { tracking: 0 }),
+    Spacer({ minLength: 0 }),
+    HStack({ spacing: 8 }, buttons));
+  if (f === "medium") return HStack({ ...root, align: "top", spacing: 8 },
+    VStack({ align: "leading", spacing: 4, width: 194, height: 122 }, t(head + " · estimated", 13, "bold"), worldMap(s, 194), Spacer({ minLength: 0 }), t("Now " + regionOf(pointAt(s)), 13, "regular", INK, { tracking: 0 })),
+    VStack({ align: "center", spacing: 8, width: 60 }, dial(pitchOf(hero, s), 56), clock(hero, ctx, 13)),
+    VStack({ spacing: 8, width: 32 }, buttons));
+  const width = ctx.width - 40;
+  const others = [...next.slice(1), ...[...(ctx.state.past ?? [])].filter((x) => x.id !== hero.id).sort((a, b) => b.net - a.net)].slice(0, 4);
+  return VStack({ ...root, align: "leading", spacing: 4 },
+    HStack({ width, height: 44, spacing: 8 },
+      VStack({ align: "leading", spacing: 4, ...LEFT }, clock(hero, ctx, 20), t(hero.name, 15, "regular", GRAY)),
+      t(head, 20, "bold", INK, { width: 150, frameAlign: "trailing", tracking: 1.4 })),
+    track(hero, ctx, width),
+    worldMap(s, width),
+    HStack({ spacing: 12, width }, dial(pitchOf(hero, s), 48), stat("Altitude", alt, 90), stat("Speed", speed, 124)),
+    HStack({ spacing: 4, width }, t(regionOf(pointAt(s)), 13, "bold", INK, LEFT), t("Est.", 13, "regular", GRAY, { tracking: 0 }), Text({ date: ctx.now, style: "time" }, { font: 13, color: GRAY, lineLimit: 1 })),
+    f === "extraLarge" ? VStack({ spacing: 0, width }, others.map((x) => row(x, ctx, 32))) : null,
+    Spacer({ minLength: 0 }),
+    HStack({ spacing: 8, width }, watchBtn(hero, true), ghost("Inspect", "inspect", 88), ghost("Schedule", "schedule", 88)));
 };
 
 // the vehicle of the launch, drawn as pieces: the whole stack, the upper part or the booster
 const launchScene = (rocketName, ph, W, H) => {
-  const starship = /Starship/.test(rocketName), key = PHASES[ph].title;
+  const starship = /Starship/.test(rocketName), key = [...PHASES, { title: "Booster down" }, { title: "Ship landing" }][ph].title;
   const ground = H - 6, sh = Math.min(H * 0.6, 170), w = Math.max(starship ? 8 : 7, sh * (starship ? 0.1 : 0.085));
   const rest = ground - sh - 2, cx = W * 0.42, pad = ground - sh;
   const R = (x, y, rw, rh, fill) => Rectangle({ fill, width: rw, height: rh, offset: { x, y } });
@@ -308,12 +405,13 @@ const launchScene = (rocketName, ph, W, H) => {
   else if (ph === 2) { top = ground - sh - 0.12 * rest * 1; top = pad - 0.12 * rest; bits = [upper(top), booster(top + hU), flame(cx, top + sh, w * 1.2, sh * 0.28), smoke(2)]; }
   else if (ph === 3) { top = pad - 0.5 * rest; bits = [upper(top), booster(top + hU), flame(cx, top + sh, w * 1.3, sh * 0.34), shape([["A", 0.5, 0.5, 0.48, 0, 360]], cx - w * 1.6, top + hU * 0.5, w * 3.2, w * 1.1, "#00000000"), Path({ d: [["A", 0.5, 0.5, 0.48, 0, 360]], stroke: GRAY, lineWidth: 1, width: w * 3.2, height: w * 1.1, offset: { x: cx - w * 1.6, y: top + hU * 0.5 } })]; }
   else if (ph === 4) { top = pad - 0.92 * rest; bits = [upper(top), flame(cx, top + hU, w, hU * 0.5), booster(top + hU + hU * 0.45)]; }
+  else if (ph === 6) bits = [upper(ground - hU)];
   else { top = pad - rest; bits = [upper(top), Path({ d: [["M", 0.5, 0], ["L", 0.5, 1]], stroke: HAIR, lineWidth: 1, dash: [3, 4], width: 2, height: Math.max(4, ground - top - hU), offset: { x: cx - 1, y: top + hU } }), booster(ground - hB)]; }
   return ZStack({ align: "topLeading", frameAlign: "topLeading", width: W, height: H, label: key + ", " + rocketName }, base, bits);
 };
 
 const liveView = (ctx, root, next, ph) => {
-  const hero = next[0], f = ctx.family, phase = PHASES[ph], time = (size) => clock(hero, ctx, size);
+  const hero = next[0], f = ctx.family, phases = phasesOf(hero), phase = phases[ph], time = (size) => clock(hero, ctx, size);
   const inspect = (kind) => kind === "pill" ? ghost("Inspect", "inspect", 88) : round("rocket-launch", "inspect", "Inspect the rocket");
   if (f === "small") return HStack({ ...root, align: "top", spacing: 6 },
     launchScene(hero.rocket, ph, 44, 122),
@@ -329,12 +427,12 @@ const liveView = (ctx, root, next, ph) => {
       t(phase.title, 15, "bold"),
       time(17),
       Spacer({ minLength: 0 }),
-      t(ph < 5 ? "Next · " + PHASES[ph + 1].title : hero.site, 13, "regular", GRAY, { tracking: 0 }),
+      t(ph < phases.length - 1 ? "Next · " + phases[ph + 1].title : hero.site, 13, "regular", GRAY, { tracking: 0 }),
       t(hero.name, 15, "regular", INK)),
     VStack({ spacing: 8, width: 32 }, watchBtn(hero), inspect(), round("list-checks", "schedule", "Schedule")));
   const width = ctx.width - 40, more = f === "extraLarge" ? next.slice(1, 4) : [];
   const body = ctx.height - 40 - 88 - 4 - (more.length ? more.length * 32 + 6 : 0);
-  const stages = VStack({ align: "leading", spacing: 8, width: 104 }, PHASES.map((p, i) => HStack({ spacing: 8, ...LEFT },
+  const stages = VStack({ align: "leading", spacing: 8, width: 104 }, phases.map((p, i) => HStack({ spacing: 8, ...LEFT },
     Circle({ width: 9, height: 9, fill: i <= ph ? INK : GROUND, border: { color: GRAY, width: 1 }, cornerRadius: 5 }),
     t(p.title, 13, i === ph ? "bold" : "regular", i === ph ? INK : GRAY, { tracking: 0, minScale: 0.8 }))));
   return VStack({ ...root, align: "leading", spacing: 6 },
@@ -348,7 +446,7 @@ const liveView = (ctx, root, next, ph) => {
 
 widget = {
   layout: 2,
-  initialState: { next: [], past: [], vehicle: "ss", part: 0, list: false, inspect: false },
+  initialState: { next: [], past: [], year: null, vehicle: "ss", part: 0, list: false, inspect: false },
   refreshMinutes: 60,
   async load(ctx) {
     const get = async (kind) => {
@@ -356,10 +454,21 @@ widget = {
       if (!r.ok) throw new Error("HTTP " + r.status + " for launches: " + (await r.text()).slice(0, 200));
       return (await r.json()).results;
     };
-    const [next, past] = await Promise.all([get("upcoming"), get("previous")]);
-    const known = new Map((ctx.state.next ?? []).map((x) => [x.id, x.watch]));
-    ctx.state.next = next.map(pick).map((x) => ({ ...x, watch: known.get(x.id) }));
-    const near = ctx.state.next.filter((x) => exact(x) && x.net - ctx.now < 3 * DAY && x.net > ctx.now - HOUR).slice(0, 2);
+    const y = new Date(ctx.now).getFullYear();
+    const count = async () => {
+      if (ctx.state.year?.y === y && ctx.now - ctx.state.year.at < 3 * HOUR) return;
+      try {
+        const r = await fetch(API + "previous/?lsp__id=121&net__gte=" + y + "-01-01&limit=1&mode=list");
+        if (r.ok) { const n = (await r.json()).count; if (typeof n === "number") ctx.state.year = { y, n, at: ctx.now }; }
+      } catch (e) { /* the last count stays */ }
+    };
+    const [next, past] = await Promise.all([get("upcoming"), get("previous"), count()]);
+    const known = new Map([...(ctx.state.past ?? []), ...(ctx.state.next ?? [])].filter((x) => x.watch).map((x) => [x.id, x.watch]));
+    // a launch that just lifted off can be in neither list for a while: keep it for 6 hours
+    const ids = new Set([...next, ...past].map((r) => r.id));
+    const gone = (ctx.state.next ?? []).filter((x) => !ids.has(x.id) && x.net <= ctx.now && ctx.now - x.net < 6 * HOUR);
+    ctx.state.next = [...next.map(pick).map((x) => ({ ...x, watch: known.get(x.id) })), ...gone];
+    const near = ctx.state.next.filter((x) => exact(x) && x.net - ctx.now < 3 * DAY && x.net > ctx.now - HOUR && !x.watch).slice(0, 2);
     await Promise.all(near.map(async (x) => {
       try {
         const r = await fetch(API + x.id + "/");
@@ -369,15 +478,24 @@ widget = {
         if (best) x.watch = best.url;
       } catch (e) { /* the schedule page stays the fallback */ }
     }));
-    ctx.state.past = past.map((r) => ({ ...pick(r), result: RESULT[r.status?.abbrev] ?? r.status?.abbrev ?? "Flown" }));
+    ctx.state.past = [...past.map((r) => ({ ...pick(r), site: undefined, orbit: undefined, watch: known.get(r.id), result: RESULT[r.status?.abbrev] ?? r.status?.abbrev ?? "Flown" })),
+      ...gone.map((x) => ({ ...x, site: undefined, orbit: undefined, watch: undefined, result: "Flown" }))];
   },
   timeline(ctx) {
     const at = [];
-    for (const x of ctx.state.next ?? []) if (exact(x)) at.push(x.net - DAY, x.net + HOUR, ...PHASES.map((p) => x.net + p.from * 1000));
+    // stage steps only for the launch in the clock: two launches minutes apart would crowd the timeline
+    const hero = upcomingOf(ctx)[0];
+    for (const x of ctx.state.next ?? []) if (exact(x)) at.push(x.net - DAY, x.net + HOUR);
+    if (hero && exact(hero)) at.push(...phasesOf(hero).map((p) => hero.net + p.from * 1000), hero.net + endOf(hero) * 1000);
     const soon = at.filter((a) => a > ctx.now && a < ctx.now + 2 * DAY);
+    // while the ship is in orbit, move the estimate every 5 minutes (the next reload adds more)
+    if (hero && /Starship/.test(hero.rocket) && hero.net < ctx.now) for (let i = 1; i <= 12; i++) soon.push(ctx.now + i * 5 * 60000);
     const d = new Date(ctx.now);
     for (let i = 1; i <= 2; i++) soon.push(new Date(d.getFullYear(), d.getMonth(), d.getDate() + i).getTime() + 1000);
-    return soon.sort((a, b) => a - b).slice(0, 40).map((a) => ({ at: a, state: {} }));
+    // iOS wants entries about 5 minutes apart, so Max Q and stage sep (1 to 3 min after liftoff) only show at a refresh
+    const kept = [];
+    for (const a of soon.sort((a, b) => a - b)) if (!kept.length || a - kept.at(-1) >= 5 * 60000) kept.push(a);
+    return kept.slice(0, 40).map((a) => ({ at: a, state: {} }));
   },
   relevantNow(ctx) {
     return (ctx.state.next ?? []).some((x) => exact(x) && x.net - ctx.now < HOUR && ctx.now - x.net < HOUR / 2);
@@ -385,11 +503,11 @@ widget = {
   render(ctx) {
     const f = ctx.family;
     const root = { containerBackground: { linear: [GROUND, GROUND] }, color: INK, tint: INK, padding: 4, maxWidth: "infinity", maxHeight: "infinity" };
-    const next = upcomingOf(ctx), past = [...(ctx.state.past ?? [])].sort((a, b) => b.net - a.net), earlier = past.slice(0, 2).reverse(), all = [...next.slice(0, 5), ...earlier];
+    const next = upcomingOf(ctx), past = [...(ctx.state.past ?? [])].filter((x) => !next.some((n) => n.id === x.id)).sort((a, b) => b.net - a.net), earlier = past.slice(0, 2).reverse(), all = [...next.slice(0, 5), ...earlier];
     const hero = next[0];
     if (!hero) return VStack(root, VStack({ spacing: 8, maxWidth: "infinity", maxHeight: "infinity" }, engines("Falcon 9", 40), t("No data yet", 13, "bold", GRAY)), f === "small" ? null : refresh());
     const ph = phaseOf(hero, ctx);
-    if (!ctx.state.list) return ph !== null && !ctx.state.inspect ? liveView(ctx, root, next, ph) : studioView(ctx, root, next, ph !== null);
+    if (!ctx.state.list) return ph !== null && !ctx.state.inspect ? inOrbit(hero, ctx) ? orbitView(ctx, root, next) : liveView(ctx, root, next, ph) : studioView(ctx, root, next, ph !== null);
     const title = (o = {}) => t("SpaceX", 15, "bold", INK, { ...LEFT, minScale: 0.87, tracking: 2, ...o });
 
     if (f === "small") {
@@ -415,13 +533,14 @@ widget = {
         List({ id: "medium", spacing: 0 }, Header({ height: 32 }, title()), all.map(two)));
     }
 
-    const rest = [...earlier, ...next.slice(1, 5)];
+    // the launch in the clock above stays in the list too, so the timeline has no gap
+    const rest = [...earlier, ...next.slice(0, 5)];
     const top = hud(hero, ctx, width, 64);
     const pitch = 36;
     const list = ZStack({ align: "topTrailing" },
       List({ id: "large", spacing: 0 },
         Header({ height: 32, padding: { trailing: 80 } }, t("Schedule", 17, "bold", INK, { ...LEFT, tracking: 2 })),
-        rest.map((x) => row(x, ctx, pitch))),
+        rest.map((x) => row(x, ctx, pitch, x === hero))),
       HStack({ spacing: 8 }, round("rocket-launch", "ship", "Rocket view"), refresh()));
 
     if (f === "large") return VStack({ ...root, spacing: 4 }, top, rule(), list);

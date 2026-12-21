@@ -7,15 +7,21 @@ Made by **Paulo Cassin** ([@pccassin](https://github.com/pccassin)), built with 
 
 - A shaded drawing of Starship, Super Heavy or Falcon 9 with callouts, specs and a T− countdown.
 - Buttons switch views (heat shield, flaps, engines), change rocket, and open the schedule.
-- Schedule in date order, oldest to newest, with the next launch on top.
-- On launch day (2 hours before to 1 hour after liftoff) the drawing changes by stage: pad, countdown, liftoff, Max Q, stage separation, in space. A **Watch live** button opens the webcast.
+- Schedule in date order, with the launch in the clock marked Next or Now.
+- A **Flown** gauge with the number of SpaceX launches flown this year.
+- On launch day the drawing changes by stage: pad, countdown, liftoff, Max Q, stage separation, booster landing and, for Starship, ship landing. A **Watch live** button opens the webcast.
+- While Starship is in orbit: a world map with the ground track, the ship's attitude, altitude and speed. These are **estimates** from a flight plan, not telemetry.
 - Small, medium and large sizes.
 
 Stages follow the scheduled time, not live telemetry. A delay shows up at the next refresh (about hourly).
 
+The flight length (about 22.5 hours) and the orbit in the map are set for Starship Flight 16 only.
+
 ## Data
 
-[Launch Library 2](https://ll.thespacedevs.com) (free, no key). Its free tier allows about 15 requests an hour, so the widget can show a "couldn't update" notice if refreshed too often. Rocket figures such as Super Heavy's height are from the author's own knowledge, not a source.
+[Launch Library 2](https://ll.thespacedevs.com) (free, no key). Its free tier allows about 15 requests an hour, so the widget can show a "couldn't update" notice if refreshed too often. Rocket figures such as Super Heavy's height come from Claude's general knowledge, not a cited source.
+
+Orbit figures for Flight 16 come from the pre-flight model in [exoplanet5/Starship-FLT16](https://github.com/exoplanet5/Starship-FLT16). Continent outlines are from [Natural Earth](https://www.naturalearthdata.com) (public domain).
 
 ## Make it yourself
 
