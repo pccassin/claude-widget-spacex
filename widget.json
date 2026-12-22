@@ -1,5 +1,5 @@
 {
- "skill": "b2231ac8.c7c07e75",
+ "skill": "f20da9d1.4b1a0a0b",
  "harness": "1.1",
  "name": "SpaceX Launches",
  "prompt": "Create a widget that shows data about spacex launch's: https://naukriq.me/apis/spacex-api/ Also show the rocket inspection view: the rocket drawn with labels, specs and a T- clock, with buttons to switch views. On launch day the drawing follows the countdown stages, with a Super Heavy booster view and a Watch live link.",

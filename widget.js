@@ -377,8 +377,38 @@ const orbitView = (ctx, root, next) => {
 };
 
 // the vehicle of the launch, drawn as pieces: the whole stack, the upper part or the booster
+// Starship on launch day: our shaded drawings, large, with the tower and its catch arms
+const starshipScene = (ph, W, H, key) => {
+  const ground = H - 8, S = H * 0.76, bw = Math.min(W * 0.17, S * 0.13), fw = bw / 0.44, cx = W * 0.4;
+  const at = (x, y, node) => ZStack({ align: "topLeading", offset: { x, y } }, node);
+  const R = (x, y, w, h, fill) => Rectangle({ fill, width: w, height: h, offset: { x, y } });
+  const ship = (top, h) => at(cx - fw / 2, top, rocket("ss", "overview", fw, h));
+  const boost = (top, h) => at(cx - fw / 2, top, rocket("sh", "overview", fw, h));
+  const glow = (y, r) => Circle({ width: 2 * r, height: 2 * r, fill: { radial: ["#FFFFFF59", "#FFFFFF00"], radius: r }, offset: { x: cx - r, y: y - r } });
+  const flame = (y, w, h) => [glow(y + h * 0.2, w * 1.5),
+    Path({ d: [["M", 0.08, 0], ["L", 0.92, 0], ["Q", 0.8, 0.55, 0.5, 1], ["Q", 0.2, 0.55, 0.08, 0], ["Z"]], fill: { linear: ["#FFFFFF", "#FFFFFF00"], from: "top", to: "bottom" }, width: w, height: h, offset: { x: cx - w / 2, y } })];
+  const tx = cx + bw * 1.9, tw = bw * 0.8, th = ground - H * 0.08;
+  const zig = Array.from({ length: 11 }, (_, i) => [i ? "L" : "M", i % 2, i / 10]);
+  const tower = [R(tx, ground - th, 1.5, th, GRAY), R(tx + tw, ground - th, 1.5, th, GRAY),
+    Path({ d: zig, stroke: HAIR, lineWidth: 1.5, width: tw, height: th, offset: { x: tx, y: ground - th } })];
+  const arms = (y) => [R(cx - bw * 0.95, y, tx - cx + bw * 0.95, 3, INK), R(cx - bw * 0.95, y - 4, 3, 7, INK)];
+  const puffs = [-2.4, -1.3, 0.2].map((k, i) => Ellipse({ fill: "#8A8B9059", width: bw * (2 + i * 0.4), height: bw * 0.9, offset: { x: cx + k * bw, y: ground - bw * 0.8 } }));
+  const hU = S * 0.42, hB = S - hU, stack = (top) => [ship(top, hU), boost(top + hU, hB)];
+  const free = ground - S;
+  let bits;
+  if (ph <= 1) bits = [stack(free), ph === 1 ? puffs : null];
+  else if (ph === 2) { const top = free * 0.5; bits = [flame(top + S - 2, bw * 1.5, ground - top - S + 2), stack(top), puffs]; }
+  else if (ph === 3) bits = [flame(S - 2, bw * 1.3, ground - S), stack(0)];
+  else if (ph === 4) bits = [flame(hU - 2, bw, H * 0.12), ship(0, hU), boost(hU + H * 0.16, hB * 0.8)];
+  else if (ph === 5) { const h = hB; bits = [flame(hU * 0.8 - 2, bw * 0.8, H * 0.08), ship(0, hU * 0.8), boost(ground - h - 6, h), arms(ground - h + h * 0.1)]; }
+  else { const h = H * 0.64, top = H * 0.14; bits = [flame(top + h - 2, bw * 1.3, ground - top - h + 2), ship(top, h), arms(top + h * 0.3)]; }
+  return ZStack({ align: "topLeading", frameAlign: "topLeading", width: W, height: H, label: key + ", Starship" },
+    R(0, ground, W, 1.5, HAIR), tower, bits);
+};
+
 const launchScene = (rocketName, ph, W, H) => {
   const starship = /Starship/.test(rocketName), key = [...PHASES, { title: "Booster down" }, { title: "Ship landing" }][ph].title;
+  if (starship) return starshipScene(ph, W, H, key);
   const ground = H - 6, sh = Math.min(H * 0.6, 170), w = Math.max(starship ? 8 : 7, sh * (starship ? 0.1 : 0.085));
   const rest = ground - sh - 2, cx = W * 0.42, pad = ground - sh;
   const R = (x, y, rw, rh, fill) => Rectangle({ fill, width: rw, height: rh, offset: { x, y } });
